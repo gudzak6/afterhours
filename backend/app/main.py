@@ -62,6 +62,9 @@ async def lifespan(_app: FastAPI):
     global _scheduler
     _configure_logging()
     _migrate()
+    from app.coach.intelligence import validate_registered_skills
+
+    validate_registered_skills()
     settings = get_settings()
     _scheduler = BackgroundScheduler(daemon=True)
     if settings.garmin_sync_interval_minutes > 0:

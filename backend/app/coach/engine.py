@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.coach.analysis import detected_type, run_coaching_analysis, surrounding_sessions
+from app.coach.context import build_athlete_context, public_coaching_context
 from app.coach.gemini import complete_messages, gemini_configured, run_tool_chat
 from app.config import Settings, get_settings
 from app.garmin.mapping import pace_seconds_per_mile
@@ -1003,6 +1004,9 @@ def generate_report(session: Session, settings: Settings, athlete: Athlete, acti
     if not gemini_ready(settings):
         raise RuntimeError("gemini_not_configured")
     context = build_report_context(session, athlete, activity)
+    stored_context = build_athlete_context(session, athlete, activity)
+    context["routing_facts"] = stored_context["routing_facts"]
+    context["coaching_context"] = public_coaching_context(stored_context)
     detected, confidence = detected_type(context)
     workout_type = detected if confidence >= 0.6 and detected else (context.get("current_activity") or {}).get("activity", {}).get("workout_type")
     logger.info(

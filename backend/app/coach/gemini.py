@@ -242,6 +242,16 @@ def _thinking_rejected(exc: Exception) -> bool:
     return "thinking" in text and any(word in text for word in ("unsupported", "not supported", "invalid", "cannot"))
 
 
+def usage_counts(response) -> dict[str, int | None]:
+    """Return provider token counts. Missing counts stay null and are not summed into a total."""
+    prompt, output, _thoughts, total = _usage(response)
+
+    def _count(value: object) -> int | None:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    return {"input_tokens": _count(prompt), "output_tokens": _count(output), "total_tokens": _count(total)}
+
+
 def _usage(response) -> tuple[int | None, int | None, int | None, int | None]:
     usage = getattr(response, "usage_metadata", None)
     if usage is None:

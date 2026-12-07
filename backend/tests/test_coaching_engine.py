@@ -254,10 +254,15 @@ def test_a_long_brief_is_sent_back_for_a_shorter_draft() -> None:
 
 def test_pipeline_runs_analyst_then_coach_and_revises_a_bad_draft() -> None:
     calls = []
+    systems = []
 
     def complete(**kwargs):
         calls.append(kwargs["schema_name"])
+        systems.append(kwargs["system"])
         if kwargs["schema_name"] == "workout_analyst_notes":
+            packet = kwargs["user"].split("Analyze this recording:\n", 1)[1]
+            assert "original_recording" in packet
+            assert "hill_sprints" in packet
             return {
                 "detected_workout": "hill_sprints",
                 "confidence_note": "Five efforts were recorded.",
@@ -281,5 +286,59 @@ def test_pipeline_runs_analyst_then_coach_and_revises_a_bad_draft() -> None:
     assert calls == ["workout_analyst_notes", "workout_coaching_report", "workout_coaching_report"]
     assert "excellent recovery" not in report["workout_analysis"].lower()
     assert trace["analyst"]["detected_workout"] == "hill_sprints"
-    assert trace["prompt_version"]
+    assert trace["prompt_version"] == "2026-12-07-skills-v1"
+    assert trace["model_calls"] == 3
+    assert trace["revisions"] == 1
+    assert {"name": "speed-and-hills", "version": "2026-12-07.1"} in trace["skills"]
+    assert all(item["name"] != "heart-rate" for item in trace["skills"])
+    assert "Heart rate does not measure these reps." in systems[0]
+    assert "Skill heart-rate version" not in systems[0]
     assert trace["guard_violations"] == []
+
+
+def test_lactate_and_an_athlete_account_select_those_skills() -> None:
+    context = _context()
+    context["current_activity"]["metrics"]["workout_intelligence"]["classification"] = {
+        "workout_type": "threshold",
+        "confidence": 0.9,
+    }
+    context["routing_facts"] = {
+        "classification": "threshold",
+        "confidence": 0.9,
+        "prescription_text": "5 x 6 min threshold",
+        "prescribed_type": "threshold",
+        "average_heart_rate_bpm": 164,
+        "work_durations_seconds": [360, 360],
+        "lactate_on_workout": True,
+        "athlete_account": True,
+        "comparable_count": 0,
+        "longitudinal": False,
+        "has_plan": True,
+    }
+
+    def complete(**kwargs):
+        if kwargs["schema_name"] == "workout_analyst_notes":
+            assert "Skill lactate version" in kwargs["system"]
+            assert "Skill athlete-corrections version" in kwargs["system"]
+            assert "Skill vo2max version" not in kwargs["system"]
+            return {
+                "detected_workout": "threshold",
+                "confidence_note": "The repeats were stored.",
+                "primary_stimulus": "Threshold.",
+                "secondary_stimulus": "None.",
+                "execution": "The work stayed steady.",
+                "rep_notes": [],
+                "strengths": [],
+                "limitations": [],
+                "evidence": [],
+                "uncertainty": [],
+            }
+        return _brief()
+
+    class Settings:
+        gemini_model = "test-model"
+
+    _report, trace = run_coaching_analysis(Settings(), context, complete)
+    assert trace["model_calls"] == 2
+    assert trace["revisions"] == 0
+    assert {"name": "lactate", "version": "2026-12-07.1"} in trace["skills"]

@@ -141,6 +141,7 @@ class CoachReview(Base):
     source_key: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str | None] = mapped_column(String(80))
     paragraph: Mapped[str] = mapped_column(Text, nullable=False)
+    generation: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 

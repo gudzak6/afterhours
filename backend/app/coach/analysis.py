@@ -13,9 +13,11 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.coach.intelligence import PROMPT_VERSION, AnalysisSignals, compose_prompt, signals_from_context
+
 logger = logging.getLogger(__name__)
 
-ANALYSIS_PROMPT_VERSION = "2026-11-22-coach-v3"
+ANALYSIS_PROMPT_VERSION = "2026-12-07-skills-v1"
 REASONING_EFFORT = "high"
 
 WORKOUT_RULES = {
@@ -75,6 +77,7 @@ Heart rate on efforts shorter than 30 seconds is not evidence of intensity or of
 Instantaneous speed and power can spike. Prefer the effort averages.
 For each claim, reason from the observation to what it means, why it matters, and what the coach should weigh. Do not print those labels.
 Apply the workout rule below. Do not use a rule for a different workout type.
+coaching_context, when present, is stored data. Keep the original recording, an athlete-reported account, deterministic metrics, and the interpretation separate. Do not invent splits, heart rate, pace, or lactate. historical_comparison.readings are stored calculations. Do not treat a reading as a fitness change or as accumulated fatigue.
 {rule}
 """
 
@@ -91,6 +94,7 @@ Do not invent a race time, a personal best, a training phase, a threshold, or a 
 When same_day_activities lists another run, mention it once only if it changes the reading of this session. Do not fold it into this activity's average pace.
 When detection.observed.signals.gps is true, do not say GPS is missing.
 When planned_vs_actual is null, do not mention a planned target.
+coaching_context is stored data. historical_comparison decides whether earlier sessions are comparable. When fitness_claim_allowed is false, do not claim a fitness change. historical_comparison.readings are stored calculations. A difference in pace, heart rate, lactate, volume, or effort is not a fitness change, and a fatigue question is not a diagnosis. Weather marked not_stored was not recorded. An athlete account is the athlete's report, not a replacement for the original recording.
 Do not recommend a recovery day unless the packet contains a fatigue measurement. Do not change the plan unless the recording justifies it.
 Do not claim elite power, or that heart rate confirms recovery on short reps, or that this session proves race fitness.
 Do not repeat one insight in more than one paragraph.
@@ -331,12 +335,15 @@ def score_report(report: dict, context: dict) -> dict:
 
 def run_coaching_analysis(settings, context: dict, complete) -> tuple[dict, dict]:
     """Ask the analyst, then the coach. Revise once if the guard rejects the report."""
-    kind, _confidence = detected_type(context)
-    rule = workout_rule(kind if _confidence >= 0.6 else "unknown")
+    kind, confidence = detected_type(context)
+    rule = workout_rule(kind if confidence >= 0.6 else "unknown")
+    signals = _report_signals(context)
+    analyst_system, skills = _skill_system("analyst", signals, ANALYST_PROMPT.format(rule=rule))
+    coach_system, _coach_skills = _skill_system("coach", signals, COACH_PROMPT)
     analyst_payload = complete(
         model=settings.gemini_model,
         reasoning_effort=REASONING_EFFORT,
-        system=ANALYST_PROMPT.format(rule=rule),
+        system=analyst_system,
         user="Analyze this recording:\n" + json.dumps(_analyst_packet(context), default=str),
         schema_name="workout_analyst_notes",
         schema=ANALYST_SCHEMA,
@@ -346,24 +353,63 @@ def run_coaching_analysis(settings, context: dict, complete) -> tuple[dict, dict
     except ValidationError as exc:
         logger.warning("Analyst notes failed validation: %s", exc.__class__.__name__)
         raise
-    report = _coach_call(settings, context, analyst, complete, violations=None)
+    calls = 1
+    report = _coach_call(settings, context, analyst, complete, violations=None, system=coach_system)
+    calls += 1
     violations = guard_report(report, context)
+    revisions = 0
     if violations:
         logger.info("Coaching report failed the evidence guard: %s", "; ".join(violations))
-        report = _coach_call(settings, context, analyst, complete, violations=violations)
+        report = _coach_call(settings, context, analyst, complete, violations=violations, system=coach_system)
+        calls += 1
+        revisions = 1
         violations = guard_report(report, context)
     trace = {
         "prompt_version": ANALYSIS_PROMPT_VERSION,
+        "skill_prompt_version": PROMPT_VERSION,
         "model": settings.gemini_model,
         "reasoning_effort": REASONING_EFFORT,
-        "workout_rule": kind,
+        "workout_rule": kind if confidence >= 0.6 else "unknown",
+        "skills": skills,
+        "model_calls": calls,
+        "validation_failures": revisions,
+        "revisions": revisions,
         "analyst": analyst,
         "guard_violations": violations,
     }
     return report, trace
 
 
-def _coach_call(settings, context: dict, analyst: dict, complete, violations: list[str] | None) -> dict:
+def _skill_system(role: str, signals: AnalysisSignals, contract: str) -> tuple[str, list[dict]]:
+    composed = compose_prompt(role=role, signals=signals, context={}, output_requirements=contract)
+    return composed.messages[0]["content"], list(composed.trace.skills)
+
+
+def _report_signals(context: dict) -> AnalysisSignals:
+    facts = context.get("routing_facts")
+    if isinstance(facts, dict):
+        return signals_from_context({"routing_facts": facts})
+    kind, confidence = detected_type(context)
+    planned = context.get("planned_vs_actual") if isinstance(context.get("planned_vs_actual"), dict) else {}
+    activity = ((context.get("current_activity") or {}).get("activity") or {})
+    durations = tuple(
+        float(effort["duration_seconds"])
+        for effort in _efforts(context)
+        if isinstance(effort.get("duration_seconds"), (int, float)) and not isinstance(effort.get("duration_seconds"), bool)
+    )
+    prescription = " ".join(str(planned.get(key) or "") for key in ("title", "summary", "workout_type"))
+    return AnalysisSignals(
+        classification=kind,
+        confidence=confidence,
+        prescription_text=prescription,
+        prescribed_type=planned.get("workout_type"),
+        average_heart_rate_bpm=activity.get("average_heart_rate_bpm"),
+        work_durations_seconds=durations,
+        has_plan=bool(planned),
+    )
+
+
+def _coach_call(settings, context: dict, analyst: dict, complete, violations: list[str] | None, system: str = COACH_PROMPT) -> dict:
     note = ""
     if violations:
         note = "Revise the report. The previous draft failed these checks: " + "; ".join(violations) + "\n"
@@ -375,7 +421,7 @@ def _coach_call(settings, context: dict, analyst: dict, complete, violations: li
     return complete(
         model=settings.gemini_model,
         reasoning_effort=REASONING_EFFORT,
-        system=COACH_PROMPT,
+        system=system,
         user=depth + note + "Write the report from this packet only:\n" + json.dumps(_coach_packet(context, analyst), default=str),
         schema_name="workout_coaching_report",
         schema=COACH_SCHEMA,
@@ -391,6 +437,8 @@ def _analyst_packet(context: dict) -> dict:
         "detection": metrics.get("workout_intelligence"),
         "elevation_effect": metrics.get("elevation_effect"),
         "planned_vs_actual": context.get("planned_vs_actual"),
+        "coaching_context": context.get("coaching_context"),
+        "record_labels": _record_labels(),
     }
 
 
@@ -409,6 +457,18 @@ def _coach_packet(context: dict, analyst: dict) -> dict:
         "comparable_activities": comparable,
         "planned_vs_actual": context.get("planned_vs_actual"),
         "detection": ((context.get("current_activity") or {}).get("metrics") or {}).get("workout_intelligence"),
+        "coaching_context": context.get("coaching_context"),
+        "record_labels": _record_labels(),
+    }
+
+
+def _record_labels() -> dict:
+    return {
+        "activity": "original_recording",
+        "athlete_account": "athlete_reported",
+        "detection": "deterministic_metrics",
+        "coaching_context": "stored_context",
+        "analyst": "interpretation",
     }
 
 
