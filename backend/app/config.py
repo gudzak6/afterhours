@@ -31,6 +31,9 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.6-flash"
+    # When both are set, the API requires a Supabase sign-in. Local development leaves them empty.
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
     public_app_url: str = "http://127.0.0.1:3010"
     smtp_host: str = ""
     smtp_port: int = 587

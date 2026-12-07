@@ -32,6 +32,12 @@ def _configure_logging() -> None:
 
 
 def _migrate() -> None:
+    from app.database import startup_migrates
+
+    database_url = get_settings().resolved_database_url
+    if not startup_migrates(database_url):
+        logger.info("Postgres schema changes are not applied on startup")
+        return
     config = Config(str(BACKEND_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     command.upgrade(config, "head")
@@ -105,8 +111,17 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Authorization", "Content-Type"],
     )
+
+    @application.middleware("http")
+    async def require_signed_in_account(request: Request, call_next):
+        from app.auth import gate
+
+        denied = gate(request)
+        if denied is not None:
+            return denied
+        return await call_next(request)
     application.include_router(router)
     application.include_router(platform_router)
     application.include_router(portal_router)

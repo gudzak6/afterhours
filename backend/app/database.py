@@ -36,6 +36,11 @@ engine = _make_engine()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 
 
+def startup_migrates(database_url: str) -> bool:
+    """SQLite applies local migrations on startup. Postgres waits for a reviewed migration."""
+    return database_url.startswith("sqlite")
+
+
 def get_db() -> Iterator[Session]:
     session = SessionLocal()
     try:

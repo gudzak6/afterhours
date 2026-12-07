@@ -17,8 +17,9 @@ async function proxyCoachingApi(request: NextRequest) {
   if (!base) return null;
   const url = new URL(request.url);
   try {
+    const authorization = request.headers.get("authorization");
     const response = await fetch(`${base}/api/coach/dashboard${url.search}`, {
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", ...(authorization ? { Authorization: authorization } : {}) },
       cache: "no-store",
       signal: AbortSignal.timeout(8000),
     });

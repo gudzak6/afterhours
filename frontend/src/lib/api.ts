@@ -268,11 +268,25 @@ function missingCoachingApi(error: unknown) {
   return true;
 }
 
+async function sessionAuthorization(): Promise<Record<string, string>> {
+  if (typeof window === "undefined") return {};
+  try {
+    const { createClient } = await import("@/utils/supabase/client");
+    const { data } = await createClient().auth.getSession();
+    const token = data.session?.access_token;
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const authorization = await sessionAuthorization();
   const response = await fetch(`/backend${path}`, {
     ...init,
     headers: {
       Accept: "application/json",
+      ...authorization,
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },

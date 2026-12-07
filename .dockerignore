@@ -1,0 +1,7 @@
+.git
+**/.env
+**/.venv
+**/node_modules
+backend/data
+frontend/.next
+**/*.xlsx
