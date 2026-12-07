@@ -707,6 +707,24 @@ def _sheet_rows(sheet: dict) -> list[list[str]]:
     return rows
 
 
+def _readable_comment(text: str) -> str | None:
+    kept: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or set(stripped) <= {"="}:
+            continue
+        if stripped.startswith("ID#") or stripped.startswith("_Assigned to"):
+            continue
+        if re.fullmatch(r".+\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\)", stripped):
+            continue
+        cleaned = re.sub(r"@[\w.+-]+@[\w.-]+", "", stripped)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" -")
+        if cleaned:
+            kept.append(cleaned)
+    note = "\n".join(kept).strip()
+    return note[:4000] or None
+
+
 def _mileage_block_plans(sheet: dict) -> tuple[list[dict], list[str], bool]:
     cells: dict[tuple[int, int], str] = sheet["cells"]
     comments: dict[tuple[int, int], str] = sheet["comments"]
@@ -765,7 +783,7 @@ def _mileage_block_plans(sheet: dict) -> tuple[list[dict], list[str], bool]:
                 {
                     "scheduled_date": monday + timedelta(days=offset),
                     "title": plan_title[:200],
-                    "details": comment.strip()[:4000] or None,
+                    "details": _readable_comment(comment),
                     "workout_type": _plan_type(plan_title),
                     "distance_meters": None if miles is None or miles <= 0 else miles * METERS_PER_MILE,
                     "warmup": None,
